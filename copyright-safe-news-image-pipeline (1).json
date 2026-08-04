@@ -1,0 +1,458 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {
+          "download": true
+        }
+      },
+      "id": "550c396b-204f-448c-8073-1dda3386c08a",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -176,
+        480
+      ],
+      "webhookId": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "parameters": {
+        "jsCode": "const msg = $json.message || {};\n\n// Photo is REQUIRED: it is the visual reference for the vision step.\n// The original photo is NEVER published - it is only analyzed.\nconst binary = $input.item.binary || {};\nif (!binary.data) {\n  throw new Error(\"No PHOTO in this message. Send the photo and the caption in the SAME message (photo first, then type the caption before sending).\");\n}\n\nconst caption = msg.caption || \"\";\nlet title = \"\";\nlet summary = \"\";\n\n// Expected caption format:\n// Title: <headline>\n// Summary: <one or two sentences>\nif (caption.includes(\"Summary:\")) {\n  const parts = caption.split(\"Summary:\");\n  title = parts[0].replace(\"Title:\", \"\").trim();\n  summary = parts[1].trim();\n} else {\n  // Fallback: first line = title, rest = summary\n  const lines = caption.split('\\n').filter(l => l.trim().length > 0);\n  title = lines[0] || \"\";\n  summary = lines.slice(1).join('\\n');\n}\n\nif (!title && !summary) {\n  throw new Error(\"Photo received but CAPTION is empty! Add at least one line of text as the caption.\");\n}\n\nreturn {\n  json: {\n    parsed_title: title,\n    parsed_summary: summary\n  },\n  binary: binary\n};"
+      },
+      "id": "c6de76ca-e373-46f1-8583-f86a45183319",
+      "name": "Parse Caption & Keep Image",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        96,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "query": "={{ ($json.parsed_title || $json.parsed_summary) }} news details",
+        "options": {
+          "topic": "news",
+          "search_depth": "basic",
+          "days": 7,
+          "include_answer": "basic"
+        }
+      },
+      "type": "@tavily/n8n-nodes-tavily.tavily",
+      "typeVersion": 1,
+      "position": [
+        352,
+        224
+      ],
+      "id": "f9d78854-3435-4c30-a39c-9c9afcd8e604",
+      "name": "Research (Tavily)",
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "a1000004-0001-4001-8001-000000000001",
+              "leftValue": "={{ ($json.answer && $json.answer.length > 0) || ($json.results && $json.results.length > 0) ? \"ok\" : \"empty\" }}",
+              "rightValue": "ok",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        576,
+        128
+      ],
+      "id": "7bcd48e6-965d-4e63-8456-8c0fde23c4c0",
+      "name": "Has Results?"
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4.1",
+          "mode": "list",
+          "cachedResultName": "gpt-4.1"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=You are a professional journalist writing for an English news website.\n\nToday's Date: {{ $now.format('dd MMMM yyyy') }}\n\nINPUT DATA:\n- Title: {{ $('Parse Caption & Keep Image').item.json.parsed_title }}\n- Summary: {{ $('Parse Caption & Keep Image').item.json.parsed_summary }}\n- Search Context: {{ $json.answer }}\n- Source Excerpts (latest coverage):\n{{ ($json.results || []).slice(0,3).map((r,i) => (i+1) + ') ' + (r.title || '') + ' — ' + (r.content || '')).join('\\n') }}\n\nINSTRUCTIONS:\n1. Write a news article in ENGLISH based strictly on the INPUT DATA above.\n2. Stay strictly on topic. Do not introduce unrelated subjects, people, or events.\n3. FRESHNESS RULE: This is CURRENT news (today / last night / this week). NEVER write retrospectively — phrases like \"in {{ $now.format('yyyy') }}\", \"back then\", \"at the time\" are FORBIDDEN. Use current-news anchors: \"breaking news\", \"today\", \"overnight\", \"according to the latest reports\".\n4. Return ONLY a raw JSON object. No markdown code fences, no commentary.\n\nOUTPUT FORMAT (JSON ONLY):\n{\n  \"title\": \"Catchy news headline\",\n  \"article\": \"The article (HTML <p> and <b> tags, min 300 words).\",\n  \"tags\": [\"Tag1\", \"Tag2\", \"Tag3\"]\n}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "4b8c4dda-578b-424c-82b9-96934d75663b",
+      "name": "Write Article (GPT)",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        896,
+        64
+      ],
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "let raw = $json.message?.content || \"{}\";\n\n// Strip possible markdown fences\nraw = raw.trim()\n  .replace(/^```json\\s*/i, '')\n  .replace(/^```\\s*/, '')\n  .replace(/```\\s*$/, '')\n  .trim();\n\nlet data = {};\ntry {\n  data = JSON.parse(raw);\n} catch (e) {\n  throw new Error(\"Article JSON parse error: \" + e.message + \" | First 200 chars: \" + raw.substring(0, 200));\n}\n\nif (!data.title || !data.article) {\n  throw new Error(\"Article output missing title or article. Fields received: \" + Object.keys(data).join(', '));\n}\n\n// Transparency note appended to every article\nconst aiNote = '\\n<p style=\"font-size:12px;color:#888;\"><i>The image accompanying this article is an AI-generated illustrative depiction inspired by the actual scene of the event.</i></p>';\n\nreturn [{\n  json: {\n    cleanTitle: data.title.trim(),\n    article: (data.article || \"\") + aiNote,\n    tags: data.tags || []\n  }\n}];"
+      },
+      "id": "87470b9f-35fc-4ca9-b629-c3b6b85ec500",
+      "name": "Parse & Prepare Post",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1264,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "title": "={{ $json.cleanTitle }}",
+        "additionalFields": {
+          "content": "={{ $json.article }}",
+          "status": "draft",
+          "commentStatus": "closed"
+        }
+      },
+      "type": "n8n-nodes-base.wordpress",
+      "typeVersion": 1,
+      "position": [
+        1552,
+        64
+      ],
+      "id": "4a6d0eba-aae8-439e-8309-49821c440829",
+      "name": "WP: Create Post",
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "resource": "image",
+        "operation": "analyze",
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-4o",
+          "mode": "list",
+          "cachedResultName": "GPT-4O"
+        },
+        "text": "=This is a news reference image. The news topic is: \"{{ $('Parse Caption & Keep Image').item.json.parsed_title }}. {{ $('Parse Caption & Keep Image').item.json.parsed_summary }}\"\n\nYour task: write a single-paragraph ENGLISH scene description for a text-to-image model. The scene must ALWAYS be clearly connected to the news topic.\n\nDECISION RULES (apply in order):\n1. If the image is a MAP, chart, table, screenshot or text-heavy graphic: do NOT describe the image. Instead, construct a REAL-WORLD scene representing the story (example: a strait-related story -> oil tankers passing through a narrow waterway, rocky coastline, sea and sky).\n2. If the image is a PERSON'S PORTRAIT or person-focused: do NOT describe the person or the face. Build a scene from the story's LOCATION and INSTITUTIONAL CONTEXT — the country/city architecture from the story, an official residence or government building exterior, an empty podium with press microphones. Keep the geography consistent with the story (a Jerusalem story -> Mediterranean architecture, NOT a European street).\n3. If the image is an ACTUAL EVENT SCENE: describe the scene's content faithfully (setting, objects, weather, light, atmosphere, colors, scale) — but do NOT copy the framing/composition of the photo.\n\nCONSTRAINTS:\n- NO real person names, NO recognizable faces, NO logos, NO brands, NO readable text/signs/labels. If people are needed, use 'distant unrecognizable figures'.\n- Never produce a map, chart or diagram — always a physical real-world scene.\n- Output ONLY the English description paragraph. No quotes, no title, no explanation.",
+        "inputType": "base64",
+        "options": {
+          "maxTokens": 400
+        }
+      },
+      "id": "0fac8ee1-284d-4a55-b123-cf2ac723534b",
+      "name": "Vision: Describe Scene",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        352,
+        640
+      ],
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// ==== STYLE SWITCH ====\n// 'ILLUSTRATION' -> editorial illustration (distinct brand look, avoids the \"fake photo\" debate)\n// 'PHOTO'        -> photorealistic press-photo style\nconst STYLE = 'ILLUSTRATION';\n\nconst suffixes = {\n  ILLUSTRATION: ', editorial illustration, detailed digital painting, cinematic muted color palette, dramatic lighting, news magazine cover style, high detail',\n  PHOTO: ', photojournalism, wide angle shot, shot on Canon EOS R5 35mm, natural lighting, realistic, news agency photo style'\n};\n\n// Vision output may arrive under different fields depending on node version\nlet desc = ($json.content || $json.text || '').toString().trim();\nif (!desc) {\n  throw new Error('Vision description came back empty. Fields received: ' + Object.keys($json).join(', '));\n}\n\n// Strip stray quotes/fences\ndesc = desc.replace(/^[\"'`\\s]+|[\"'`\\s]+$/g, '');\n\nconst guard = '. No maps, no charts, no diagrams, no readable text, no letters, no labels, no logos, no recognizable faces.';\n\nreturn [{ json: { image_prompt: desc + guard + suffixes[STYLE] } }];"
+      },
+      "id": "f6c79e09-6145-4a55-924c-d43ae4258b6f",
+      "name": "Build Image Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        608,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://fal.run/fal-ai/flux/dev",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"prompt\": {{ JSON.stringify($json.image_prompt) }},\n  \"image_size\": \"landscape_16_9\",\n  \"num_inference_steps\": 28,\n  \"guidance_scale\": 3.5,\n  \"num_images\": 1,\n  \"enable_safety_checker\": true,\n  \"output_format\": \"jpeg\"\n}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "7248666a-fb18-468b-959e-82b19386759a",
+      "name": "Generate Image (Flux)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        848,
+        640
+      ],
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.images[0].url }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          },
+          "timeout": 120000
+        }
+      },
+      "id": "6ba5f1a2-c6b4-4176-9104-0555c362cf7c",
+      "name": "Download Image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1072,
+        640
+      ],
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://YOUR-SITE.com/wp-json/wp/v2/media",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Disposition",
+              "value": "attachment; filename=news_illustration.jpg"
+            },
+            {
+              "name": "Content-Type",
+              "value": "image/jpeg"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {}
+      },
+      "id": "d6b5bcc3-fed0-4dcf-aca3-0b2d046a34db",
+      "name": "WP: Upload Media",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1296,
+        640
+      ],
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1776,
+        464
+      ],
+      "id": "47b86147-56ad-47b3-85be-6373d83cbf07",
+      "name": "Merge"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://YOUR-SITE.com/wp-json/wp/v2/posts/{{ $('WP: Create Post').item.json.id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"featured_media\": {{ $('WP: Upload Media').item.json.id }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2016,
+        464
+      ],
+      "id": "8785ae18-32c4-47b7-8c12-3acdcf05fe3e",
+      "name": "WP: Set Featured Image",
+      "retryOnFail": true
+    }
+  ],
+  "connections": {
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Parse Caption & Keep Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Caption & Keep Image": {
+      "main": [
+        [
+          {
+            "node": "Research (Tavily)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Vision: Describe Scene",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Research (Tavily)": {
+      "main": [
+        [
+          {
+            "node": "Has Results?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Results?": {
+      "main": [
+        [
+          {
+            "node": "Write Article (GPT)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Write Article (GPT)": {
+      "main": [
+        [
+          {
+            "node": "Parse & Prepare Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Prepare Post": {
+      "main": [
+        [
+          {
+            "node": "WP: Create Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WP: Create Post": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vision: Describe Scene": {
+      "main": [
+        [
+          {
+            "node": "Build Image Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Image Prompt": {
+      "main": [
+        [
+          {
+            "node": "Generate Image (Flux)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Image (Flux)": {
+      "main": [
+        [
+          {
+            "node": "Download Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Image": {
+      "main": [
+        [
+          {
+            "node": "WP: Upload Media",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WP: Upload Media": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "WP: Set Featured Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
